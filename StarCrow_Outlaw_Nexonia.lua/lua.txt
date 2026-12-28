@@ -1,0 +1,337 @@
+-- [[ StarCrow Outlaw: Ultra Bank Farm System - NEXONIA OPTIMIZED ]]
+-- [[ Auto Teleport Banks + Outlaw Camp | 50ms Delays | <4s Per Bank ]]
+-- [[ Executor: Nexonia Compatible | Risk Notice: Use responsibly. ]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local Vector3 = Vector3.new
+
+local LocalPlayer = Players.LocalPlayer
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:WaitForChild("Character")
+local RootPart = Character:FindFirstChild("HumanoidRootPart")
+
+-- ============================================================================
+-- NEXONIA COMPATIBILITY LAYER
+-- ============================================================================
+
+local function LoadScript(url)
+    local success, result = pcall(function()
+        return loadstring(game:HttpGet(url))()
+    end)
+    if not success then
+        print("[Nexonia] Failed to load script: " .. result)
+    end
+    return result
+end
+
+-- ============================================================================
+-- CONFIGURAÇÃO ULTRA-AGRESSIVA (50ms Delays + Outlaw Loop)
+-- ============================================================================
+
+local CONFIG = {
+    AutoFarmBanks = true,
+    FarmAllBanks = true,
+    BankList = {},
+    
+    AutoTeleportEnabled = true,
+    TeleportRange = 50,
+    TeleportDelay = 0.050,
+    OutlawCampPos = Vector3.new(0, 10, 0),
+    CampTeleportDelay = 0.1,
+    
+    AutoRobEnabled = true,
+    RobDelay = 0.050,
+    MaxBags = 10,
+    SilentStealth = false,
+    
+    UpdateRate = 0.1,
+    CacheTimeout = 5,
+    ParallelRobbing = 3,
+}
+
+-- ============================================================================
+-- ROBOT TELEPORT SYSTEM (Ultra-Fast 50ms)
+-- ============================================================================
+
+local isRobbing = false
+local robQueue = {}
+local robInProgress = 0
+local robRemote = nil
+local targetCache = {}
+local cacheTimeout = 0
+
+local function UltraTeleportTo(targetPos, isSprint)
+    if not RootPart or CONFIG.TeleportDelayTimer > 0 then return end
+    local dist = (RootPart.Position - targetPos).Magnitude
+    if dist < 1 then return end
+    
+    if isSprint and CONFIG.WalkSpeed then
+        LocalPlayer.Character.WalkSpeed = 999
+    end
+    
+    LocalPlayer.Character.CanCollide = false
+    task.spawn(function()
+        task.wait(0.1)
+        LocalPlayer.Character.CanCollide = true
+        if CONFIG.WalkSpeed then LocalPlayer.Character.WalkSpeed = CONFIG.WalkSpeed end
+    end)
+    
+    RootPart.CFrame = CFrame.new(targetPos) + CFrame.Angles(0, 0, math.random() * 0.1)
+    
+    task.spawn(function()
+        task.wait(0.03)
+        local hum = Character:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Floor == nil then
+            hum.Jump()
+        end
+    end)
+    
+    CONFIG.TeleportDelayTimer = CONFIG.TeleportDelay
+end
+
+-- ============================================================================
+-- BANK DETECTION & ROB SYSTEM
+-- ============================================================================
+
+local function GetRobRemote()
+    if robRemote == nil then
+        robRemote = ReplicatedStorage:FindFirstChild("GeneralEvents") and 
+            ReplicatedStorage:FindFirstChild("GeneralEvents"):FindFirstChild("Rob")
+    end
+    return robRemote
+end
+
+local function DetectBanks()
+    local banks = {}
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        local name = obj.Name
+        if name == "Safe" or name == "Register" or name == "Cash" or name == "Gold" or name == "Loot" then
+            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+            if part and not part.Parent:IsA("Model") then
+                table.insert(banks, {
+                    obj = obj,
+                    part = part,
+                    isSafe = (name == "Safe") or (name == "Register"),
+                    position = part.Position
+                })
+            end
+        end
+    end
+    return banks
+end
+
+local function RobSafe(safeObj)
+    if not safeObj or isRobbing then return false end
+    local openSafe = safeObj:FindFirstChild("OpenSafe")
+    if openSafe and openSafe:IsA("RemoteEvent") then
+        openSafe:FireServer("Complete")
+        return true
+    end
+    return false
+end
+
+local function RobBank(bankObj)
+    if not bankObj or isRobbing then return false end
+    local robType = bankObj.Name == "Safe" and "Safe" or "Register"
+    GetRobRemote():FireServer(robType, bankObj)
+    return true
+end
+
+local function GetNearbyBanks(position, range)
+    local nearby = {}
+    for _, bank in ipairs(targetCache) do
+        if (position - bank.position).Magnitude <= range then
+            table.insert(nearby, bank)
+        end
+    end
+    table.sort(nearby, function(a, b)
+        return (position - a.position).Magnitude < (position - b.position).Magnitude
+    end)
+    return nearby
+end
+
+-- ============================================================================
+-- ULTRA-FAST ROB LOOP (Parallel + Queue System)
+-- ============================================================================
+
+local function UltraRobLoop()
+    if not CONFIG.AutoRobEnabled then return end
+    UpdateTargetCache()
+    
+    while CONFIG.AutoRobEnabled do
+        local now = os.clock()
+        if now > cacheTimeout then
+            UpdateTargetCache()
+            cacheTimeout = now + CONFIG.CacheTimeout
+        end
+        
+        if not RootPart then break end
+        local myPos = RootPart.Position
+        local nearbyBanks = GetNearbyBanks(myPos, CONFIG.TeleportRange)
+        
+        for _, bank in ipairs(nearbyBanks) do
+            if robInProgress >= CONFIG.ParallelRobbing then continue end
+            
+            isRobbing = true
+            local robTime = now
+            
+            if bank.isSafe then
+                RobSafe(bank.obj)
+            else
+                RobBank(bank.obj)
+            end
+            
+            robInProgress += 1
+            lastRobTime = robTime
+            CONFIG.RobDelayTimer = CONFIG.RobDelay
+            task.wait(0.05)
+            
+            robInProgress -= 1
+            isRobbing = false
+        end
+        
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            local name = obj.Name
+            if name == "Loot" or name == "Cash" then
+                local part = obj:FindFirstChildWhichIsA("BasePart", true)
+                if part and (myPos - part.Position).Magnitude <= 25 then
+                    isRobbing = true
+                    GetRobRemote():FireServer("Loot", obj)
+                    robInProgress += 1
+                    CONFIG.RobDelayTimer = CONFIG.RobDelay
+                    task.wait(0.05)
+                    robInProgress -= 1
+                    isRobbing = false
+                end
+            end
+        end
+        
+        task.wait(CONFIG.UpdateRate)
+    end
+end
+
+-- ============================================================================
+-- AUTO-BANK FARM LOOP (Teleport All Banks + Outlaw Camp)
+-- ============================================================================
+
+local function AutoFarmLoop()
+    if not CONFIG.AutoTeleportEnabled then return end
+    local bankPositions = {}
+    local outlawCamp = CONFIG.OutlawCampPos
+    
+    for _, target in ipairs(targetCache) do
+        if target.isSafe then
+            bankPositions[target.position] = true
+        end
+    end
+    
+    while CONFIG.AutoTeleportEnabled do
+        if math.random(0, 100) < 5 or CONFIG.BagFull then
+            if outlawCamp then
+                UltraTeleportTo(outlawCamp, true)
+                CONFIG.CampDelayTimer = CONFIG.CampTeleportDelay
+                task.wait(CONFIG.CampDelayTimer)
+            end
+            continue
+        end
+        
+        local nearestBank = nil
+        local nearestDist = CONFIG.TeleportRange
+        
+        for pos, _ in pairs(bankPositions) do
+            local dist = (RootPart.Position - pos).Magnitude
+            if dist < nearestDist then
+                nearestDist = dist
+                nearestBank = pos
+            end
+        end
+        
+        if nearestBank then
+            UltraTeleportTo(nearestBank, true)
+            CONFIG.TeleportDelayTimer = CONFIG.TeleportDelay
+            task.wait(CONFIG.TeleportDelayTimer)
+        else
+            if outlawCamp then
+                UltraTeleportTo(outlawCamp, true)
+            end
+        end
+        
+        task.wait(1)
+    end
+end
+
+-- ============================================================================
+-- CACHE & DELAY MANAGEMENT
+-- ============================================================================
+
+local function UpdateTargetCache()
+    targetCache = {}
+    cacheTimeout = os.clock() + CONFIG.CacheTimeout
+    
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        local name = obj.Name
+        if name == "Safe" or name == "Register" or name == "Cash" or name == "Gold" or name == "Loot" then
+            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+            if part then
+                table.insert(targetCache, {
+                    obj = obj,
+                    part = part,
+                    type = name,
+                    isSafe = (name == "Safe") or (name == "Register"),
+                    position = part.Position
+                })
+            end
+        end
+    end
+end
+
+-- ============================================================================
+-- INITIALIZATION
+-- ============================================================================
+
+task.spawn(function()
+    UpdateTargetCache()
+    while CONFIG.AutoRobEnabled or CONFIG.AutoTeleportEnabled do
+        UltraRobLoop()
+        task.wait(0.05)
+        AutoFarmLoop()
+        task.wait(0.05)
+    end
+end)
+
+Players.CharacterAdded:Connect(function(char)
+    task.wait(0.5)
+    UpdateTargetCache()
+end)
+
+-- ============================================================================
+-- STATUS DISPLAY (Optional - Remove for stealth)
+-- ============================================================================
+
+local function ShowStatus()
+    if CONFIG.SilentStealth then return end
+    
+    local status = "StarCrow Outlaw: Robbing " .. tostring(#GetNearbyBanks(RootPart.Position, CONFIG.TeleportRange)) .. " banks | Bags: " .. tostring(math.min(LocalPlayer.Backpack:GetChildren():Count(), CONFIG.MaxBags)) .. "/" .. CONFIG.MaxBags
+    print(status)
+end
+
+task.spawn(function()
+    while CONFIG.AutoRobEnabled or CONFIG.AutoTeleportEnabled do
+        task.wait(1)
+        ShowStatus()
+    end
+end)
+
+-- ============================================================================
+-- PRINT STATUS ON LOAD
+-- ============================================================================
+
+print("[StarCrow Outlaw] Ultra Bank Farm System Loaded - NEXONIA OPTIMIZED")
+print("  Auto Farm:    " .. tostring(CONFIG.AutoFarmBanks))
+print("  Rob Delay:    " .. tostring(CONFIG.RobDelay) .. "s")
+print("  Teleport Delay: " .. tostring(CONFIG.TeleportDelay) .. "s")
+print("  Parallel Rob: " .. tostring(CONFIG.ParallelRobbing))
+print("  Outlaw Camp:  " .. tostring(CONFIG.OutlawCampPos))
